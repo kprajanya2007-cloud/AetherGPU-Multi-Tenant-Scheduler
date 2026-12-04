@@ -1,0 +1,1015 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AetherGPU — Multi-Tenant AI Training & Preemptive Scheduler</title>
+  <!-- Load Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap');
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #090d16;
+      color: #e2e8f0;
+    }
+    .mono {
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .gpu-cell {
+      transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, background-color 0.25s ease;
+    }
+    .gpu-cell:hover {
+      transform: translateY(-2px);
+      z-index: 10;
+    }
+    /* Custom subtle scrollbars for dark control plane */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #475569;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-indigo-500/30 selection:text-indigo-200">
+
+  <!-- Sticky Top Telemetry Header -->
+  <header class="border-b border-slate-800/90 bg-slate-900/85 backdrop-blur-md sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
+      <!-- Brand & Status -->
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600/30 to-cyan-500/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 font-bold mono shadow-lg shadow-indigo-950/50">
+          GPU
+        </div>
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="font-bold text-slate-100 tracking-tight text-base sm:text-lg">AetherGPU Scheduler</h1>
+            <span class="text-[11px] mono px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
+              CLUSTER ONLINE · 32 ACCELERATORS
+            </span>
+            <span class="hidden md:inline-block text-[11px] mono px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-slate-700">
+              ROUND 3 · SLOT #20
+            </span>
+          </div>
+          <p class="text-xs text-slate-400 mt-0.5">Multi-Tenant NVLink Topology · Gang Scheduling &amp; Zero-Loss Checkpoint Preemption</p>
+        </div>
+      </div>
+
+      <!-- Control Plane Actions -->
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="simToggleBtn" onclick="toggleSimulation()"
+          class="px-3 py-2 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white transition flex items-center gap-1.5 shadow-sm shadow-indigo-950">
+          <span id="simDot" class="w-2 h-2 rounded-full bg-emerald-300 animate-pulse"></span>
+          <span id="simBtnText">Pause Tick (1s)</span>
+        </button>
+        <button onclick="triggerInferenceBurst()"
+          class="px-3 py-2 rounded-lg text-xs font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 transition flex items-center gap-1.5">
+          <span>⚡</span>
+          <span>Trigger P0 Inference Burst</span>
+        </button>
+        <button onclick="resetCluster()"
+          class="px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
+          Reset Cluster
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Inline Notification Toast Banner (Replaces any alert() calls) -->
+  <div id="toastBanner" class="hidden max-w-7xl w-full mx-auto px-4 pt-3">
+    <div id="toastInner" class="rounded-xl border px-4 py-2.5 text-xs flex items-center justify-between gap-3 shadow-lg">
+      <span id="toastMessage" class="mono"></span>
+      <button onclick="hideToast()" class="text-slate-400 hover:text-white font-bold px-1.5">✕</button>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <main class="max-w-7xl w-full mx-auto px-4 py-6 flex-1 space-y-6">
+
+    <!-- 5-Card KPI Telemetry Strip -->
+    <section class="grid grid-cols-2 md:grid-cols-5 gap-3">
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 shadow-sm">
+        <div class="text-xs text-slate-400 flex items-center justify-between">
+          <span>Cluster Utilization</span>
+          <span class="text-[10px] mono text-indigo-400">32 SXM</span>
+        </div>
+        <div id="kpiUtil" class="text-2xl font-bold mono text-indigo-400 mt-1">0%</div>
+        <div id="kpiGpuCount" class="text-[11px] text-slate-500 mono mt-0.5">0 / 32 GPUs Allocated</div>
+      </div>
+
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 shadow-sm">
+        <div class="text-xs text-slate-400">Active Workloads</div>
+        <div id="kpiRunning" class="text-2xl font-bold mono text-emerald-400 mt-1">0</div>
+        <div id="kpiQueued" class="text-[11px] text-slate-500 mono mt-0.5">0 Queued · 0 Preempted</div>
+      </div>
+
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 shadow-sm">
+        <div class="text-xs text-slate-400">Preemptions &amp; Ckpts</div>
+        <div id="kpiPreempts" class="text-2xl font-bold mono text-amber-400 mt-1">0</div>
+        <div id="kpiCkptSaved" class="text-[11px] text-slate-500 mono mt-0.5">0 State Snapshots Saved</div>
+      </div>
+
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 shadow-sm">
+        <div class="text-xs text-slate-400">NVLink Locality Score</div>
+        <div id="kpiLocality" class="text-2xl font-bold mono text-cyan-400 mt-1">100%</div>
+        <div id="kpiLocalitySub" class="text-[11px] text-slate-500 mono mt-0.5">Intra-node gang affinity</div>
+      </div>
+
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 shadow-sm col-span-2 md:col-span-1">
+        <div class="text-xs text-slate-400">Cluster Power &amp; Burn</div>
+        <div id="kpiPower" class="text-2xl font-bold mono text-rose-400 mt-1">0.0 kW</div>
+        <div id="kpiCost" class="text-[11px] text-slate-500 mono mt-0.5">$0.00 / hr</div>
+      </div>
+    </section>
+
+    <!-- Primary Split Layout -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+      <!-- Left 8 Columns: Hardware NVLink Topology + Workload Queue Table -->
+      <div class="lg:col-span-8 space-y-6">
+
+        <!-- 4-Node x 8-GPU NVLink Physical Topology Visualizer -->
+        <section class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 shadow-sm">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h2 class="font-semibold text-slate-100 text-sm sm:text-base">Physical Accelerator Topology (4 Nodes × 8 GPUs)</h2>
+              <p class="text-xs text-slate-400">Gang-scheduled jobs require contiguous intra-node NVLink slots (≤ 8 GPUs) or full-node spans (16 GPUs)</p>
+            </div>
+            <!-- Color Legend -->
+            <div class="flex flex-wrap items-center gap-3 text-[11px] mono bg-slate-950/70 px-3 py-1.5 rounded-lg border border-slate-800">
+              <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block"></span> P0 Inference</span>
+              <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-indigo-500 inline-block"></span> P1 Prod Train</span>
+              <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block"></span> P2 Spot R&amp;D</span>
+              <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-slate-800 border border-slate-700 inline-block"></span> Idle</span>
+            </div>
+          </div>
+
+          <!-- 4 Node Cards Container -->
+          <div id="nodesGrid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+        </section>
+
+        <!-- Active, Preempted, Queued & Completed Workloads Table -->
+        <section class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 shadow-sm">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 class="font-semibold text-slate-100 text-sm sm:text-base">Workload Execution &amp; Preemption Queue</h2>
+              <p class="text-xs text-slate-400">Preempted jobs preserve checkpoint state and auto-resume when quota &amp; NVLink slots open</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <span id="tickCounter" class="text-xs mono px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-indigo-300">
+                Clock: 0s
+              </span>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse min-w-[680px]">
+              <thead>
+                <tr class="border-b border-slate-800 text-[11px] uppercase text-slate-400 mono">
+                  <th class="py-2.5 px-2">Job ID / Workload</th>
+                  <th class="py-2.5 px-2">Tenant</th>
+                  <th class="py-2.5 px-2">Priority</th>
+                  <th class="py-2.5 px-2">Gang / Nodes</th>
+                  <th class="py-2.5 px-2">Progress / Ckpt</th>
+                  <th class="py-2.5 px-2">Status</th>
+                  <th class="py-2.5 px-2 text-right">Control</th>
+                </tr>
+              </thead>
+              <tbody id="jobsTableBody" class="divide-y divide-slate-800/70 text-xs"></tbody>
+            </table>
+          </div>
+        </section>
+
+      </div>
+
+      <!-- Right 4 Columns: Submit Form + Tenant Quotas + Live Scheduler Telemetry -->
+      <div class="lg:col-span-4 space-y-6">
+
+        <!-- Submit Workload Form -->
+        <section class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 shadow-sm">
+          <h2 class="font-semibold text-slate-100 text-sm sm:text-base mb-3">Dispatch Multi-Tenant Workload</h2>
+          <form id="jobForm" onsubmit="handleJobSubmit(event)" class="space-y-3 text-xs">
+            <div>
+              <label for="jobName" class="block text-slate-400 mb-1">Workload Identifier</label>
+              <input id="jobName" type="text" required placeholder="e.g., DeepSeek-R1-Distill-70B"
+                class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 focus:outline-none focus:border-indigo-500 transition" />
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label for="jobTenant" class="block text-slate-400 mb-1">Tenant Team</label>
+                <select id="jobTenant" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-slate-200 focus:outline-none focus:border-indigo-500">
+                  <option value="Core-LLM">Core-LLM (Quota: 14)</option>
+                  <option value="Search-Serving">Search-Serving (Quota: 10)</option>
+                  <option value="Vision-Lab">Vision-Lab (Quota: 8)</option>
+                </select>
+              </div>
+              <div>
+                <label for="jobPriority" class="block text-slate-400 mb-1">Priority Class</label>
+                <select id="jobPriority" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-slate-200 focus:outline-none focus:border-indigo-500">
+                  <option value="0">P0 · Critical Inference</option>
+                  <option value="1" selected>P1 · Prod Training</option>
+                  <option value="2">P2 · Spot Research</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label for="jobGpus" class="block text-slate-400 mb-1">Gang Size (GPUs)</label>
+                <select id="jobGpus" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-slate-200 mono focus:outline-none focus:border-indigo-500">
+                  <option value="1">1 GPU (Single)</option>
+                  <option value="2">2 GPUs (NVLink)</option>
+                  <option value="4" selected>4 GPUs (NVLink)</option>
+                  <option value="8">8 GPUs (Full Node)</option>
+                  <option value="16">16 GPUs (2 Nodes)</option>
+                </select>
+              </div>
+              <div>
+                <label for="jobDuration" class="block text-slate-400 mb-1">Duration (Ticks)</label>
+                <input id="jobDuration" type="number" min="5" max="120" value="24" required
+                  class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 mono focus:outline-none focus:border-indigo-500" />
+              </div>
+            </div>
+
+            <div class="pt-1">
+              <button type="submit"
+                class="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition shadow-md shadow-indigo-950/60">
+                Submit to Gang Scheduler
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Multi-Tenant Quota & Fair-Share Monitor -->
+        <section class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 shadow-sm">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="font-semibold text-slate-100 text-sm sm:text-base">Tenant Quotas &amp; Fair-Share</h2>
+            <span class="text-[11px] mono text-slate-400">32 GPU POOL</span>
+          </div>
+          <div id="tenantQuotas" class="space-y-3.5"></div>
+        </section>
+
+        <!-- Live Scheduler Decision Telemetry Stream -->
+        <section class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 shadow-sm">
+          <div class="flex items-center justify-between mb-2.5">
+            <h2 class="font-semibold text-slate-100 text-sm sm:text-base">Scheduler Decision Telemetry</h2>
+            <button onclick="clearLogs()" class="text-[11px] mono text-slate-400 hover:text-slate-200 transition">CLEAR</button>
+          </div>
+          <div id="eventLog" class="h-64 overflow-y-auto space-y-1.5 text-[11px] mono bg-slate-950 border border-slate-800/90 rounded-lg p-3"></div>
+        </section>
+
+      </div>
+    </div>
+  </main>
+
+  <script>
+    /**
+     * AetherGPU Scheduler Engine
+     * Models a 4-Node, 32-GPU heterogeneous cluster (16x H100 SXM5 + 16x A100 SXM4)
+     * with intra-node NVLink gang scheduling, multi-tenant fair-share quotas,
+     * and zero-loss checkpoint preemption for P0 latency-critical inference workloads.
+     */
+
+    const NODES = [
+      { id: 'NODE-01', arch: 'NVIDIA H100 80GB SXM5', nvlink: '900 GB/s', wattsPerGpu: 700, ratePerGpu: 4.25 },
+      { id: 'NODE-02', arch: 'NVIDIA H100 80GB SXM5', nvlink: '900 GB/s', wattsPerGpu: 700, ratePerGpu: 4.25 },
+      { id: 'NODE-03', arch: 'NVIDIA A100 80GB SXM4', nvlink: '600 GB/s', wattsPerGpu: 400, ratePerGpu: 2.60 },
+      { id: 'NODE-04', arch: 'NVIDIA A100 80GB SXM4', nvlink: '600 GB/s', wattsPerGpu: 400, ratePerGpu: 2.60 }
+    ];
+
+    const TENANTS = {
+      'Core-LLM': { quota: 14, barClass: 'bg-indigo-500', badgeClass: 'text-indigo-300 bg-indigo-500/10 border-indigo-500/30' },
+      'Search-Serving': { quota: 10, barClass: 'bg-rose-500', badgeClass: 'text-rose-300 bg-rose-500/10 border-rose-500/30' },
+      'Vision-Lab': { quota: 8, barClass: 'bg-emerald-500', badgeClass: 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30' }
+    };
+
+    const PRIORITY_META = {
+      0: {
+        short: 'P0',
+        label: 'P0 · Inference',
+        badge: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
+        cell: 'bg-rose-600/90 border-rose-300/80 text-white shadow-sm shadow-rose-950/60'
+      },
+      1: {
+        short: 'P1',
+        label: 'P1 · Prod Train',
+        badge: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40',
+        cell: 'bg-indigo-600/90 border-indigo-300/80 text-white shadow-sm shadow-indigo-950/60'
+      },
+      2: {
+        short: 'P2',
+        label: 'P2 · Spot R&D',
+        badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
+        cell: 'bg-emerald-600/90 border-emerald-300/80 text-white shadow-sm shadow-emerald-950/60'
+      }
+    };
+
+    // Cluster Runtime State
+    let gpus = [];
+    let jobs = [];
+    let logs = [];
+    let tick = 0;
+    let totalPreemptions = 0;
+    let totalCheckpointsSaved = 0;
+    let jobSequence = 101;
+    let simRunning = true;
+    let tickInterval = null;
+    let burstCounter = 1;
+
+    // Show non-intrusive toast notification
+    function showToast(message, type = 'info') {
+      const banner = document.getElementById('toastBanner');
+      const inner = document.getElementById('toastInner');
+      const msgEl = document.getElementById('toastMessage');
+
+      const styles = {
+        info: 'bg-indigo-950/90 border-indigo-500/50 text-indigo-200',
+        warn: 'bg-amber-950/90 border-amber-500/50 text-amber-200',
+        alert: 'bg-rose-950/90 border-rose-500/50 text-rose-200',
+        success: 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200'
+      };
+
+      inner.className = `rounded-xl border px-4 py-2.5 text-xs flex items-center justify-between gap-3 shadow-lg ${styles[type] || styles.info}`;
+      msgEl.textContent = message;
+      banner.classList.remove('hidden');
+
+      clearTimeout(window._toastTimeout);
+      window._toastTimeout = setTimeout(() => {
+        banner.classList.add('hidden');
+      }, 4500);
+    }
+
+    function hideToast() {
+      document.getElementById('toastBanner').classList.add('hidden');
+    }
+
+    // Add timestamped decision entry to live telemetry stream
+    function logDecision(message, level = 'INFO') {
+      const colors = {
+        INFO: 'text-slate-300',
+        PLACE: 'text-emerald-400',
+        PREEMPT: 'text-amber-400',
+        CKPT: 'text-cyan-400',
+        BURST: 'text-rose-400',
+        QUOTA: 'text-indigo-300'
+      };
+      const timeStr = `T+${String(tick).padStart(3, '0')}s`;
+      logs.unshift({ time: timeStr, level, message, colorClass: colors[level] || 'text-slate-300' });
+      if (logs.length > 80) logs.pop();
+    }
+
+    // Initialize 32 GPUs and seed realistic initial multi-tenant workloads
+    function initCluster() {
+      gpus = [];
+      NODES.forEach((node, nIdx) => {
+        for (let localIdx = 0; localIdx < 8; localIdx++) {
+          gpus.push({
+            globalId: nIdx * 8 + localIdx,
+            nodeIdx: nIdx,
+            localIdx: localIdx,
+            jobId: null
+          });
+        }
+      });
+
+      jobs = [];
+      logs = [];
+      tick = 0;
+      totalPreemptions = 0;
+      totalCheckpointsSaved = 0;
+      jobSequence = 101;
+      burstCounter = 1;
+
+      logDecision('Cluster control plane initialized: 16x H100 SXM5 + 16x A100 SXM4 online.', 'INFO');
+
+      // Seed realistic multi-tenant workloads
+      const initialWorkloads = [
+        { name: 'Llama-3-70B-Pretrain', tenant: 'Core-LLM', priority: 1, gpusReq: 8, duration: 48, elapsed: 14 },
+        { name: 'Search-Ranker-TRT-v4', tenant: 'Search-Serving', priority: 0, gpusReq: 4, duration: 40, elapsed: 9 },
+        { name: 'ViT-Huge-Contrastive', tenant: 'Vision-Lab', priority: 2, gpusReq: 8, duration: 36, elapsed: 11 },
+        { name: 'RLHF-Reward-Model', tenant: 'Core-LLM', priority: 1, gpusReq: 4, duration: 32, elapsed: 6 },
+        { name: 'Diffusion-XL-Finetune', tenant: 'Vision-Lab', priority: 2, gpusReq: 4, duration: 30, elapsed: 5 }
+      ];
+
+      initialWorkloads.forEach(w => {
+        const job = createJobObject(w.name, w.tenant, w.priority, w.gpusReq, w.duration, w.elapsed);
+        jobs.push(job);
+      });
+
+      runSchedulerPass();
+      renderAll();
+    }
+
+    function createJobObject(name, tenant, priority, gpusReq, duration, elapsed = 0) {
+      const id = `JOB-${jobSequence++}`;
+      return {
+        id,
+        name,
+        tenant,
+        priority: Number(priority),
+        gpusReq: Number(gpusReq),
+        duration: Number(duration),
+        elapsed: Number(elapsed),
+        checkpoints: elapsed > 0 ? 1 : 0,
+        lastCkptPct: elapsed > 0 ? Math.round((elapsed / duration) * 100) : 0,
+        status: 'QUEUED', // RUNNING, QUEUED, PREEMPTED, COMPLETED
+        allocatedGpuIds: [],
+        nvlinkLocal: true,
+        submittedAt: tick
+      };
+    }
+
+    // Calculate current GPUs used by a tenant
+    function getTenantAllocatedGpus(tenantName) {
+      return jobs
+        .filter(j => j.tenant === tenantName && j.status === 'RUNNING')
+        .reduce((sum, j) => sum + j.gpusReq, 0);
+    }
+
+    // Find optimal NVLink-aware GPU placement for a gang request
+    function findGpuPlacement(gpusNeeded, preferH100 = false) {
+      // Group free GPUs by node
+      const nodeFreeMap = NODES.map((_, idx) =>
+        gpus.filter(g => g.nodeIdx === idx && g.jobId === null)
+      );
+
+      // Order nodes: P0/P1 prefer H100 (nodes 0, 1) if available; P2 prefers A100 (nodes 2, 3) to leave H100s open
+      const nodeOrder = preferH100 ? [0, 1, 2, 3] : [2, 3, 0, 1];
+
+      // Case 1: Single-node gang placement (<= 8 GPUs) for 100% intra-node NVLink locality
+      if (gpusNeeded <= 8) {
+        // Best-fit intra-node placement (smallest free slot >= gpusNeeded to minimize fragmentation)
+        let bestNodeIdx = -1;
+        let smallestSufficient = 99;
+
+        for (const nIdx of nodeOrder) {
+          const freeCount = nodeFreeMap[nIdx].length;
+          if (freeCount >= gpusNeeded && freeCount < smallestSufficient) {
+            smallestSufficient = freeCount;
+            bestNodeIdx = nIdx;
+          }
+        }
+
+        if (bestNodeIdx !== -1) {
+          return {
+            gpuIds: nodeFreeMap[bestNodeIdx].slice(0, gpusNeeded).map(g => g.globalId),
+            nvlinkLocal: true
+          };
+        }
+
+        // Fallback: Cross-node placement if total free GPUs >= gpusNeeded but fragmented across nodes
+        const allFree = nodeOrder.flatMap(nIdx => nodeFreeMap[nIdx]);
+        if (allFree.length >= gpusNeeded) {
+          return {
+            gpuIds: allFree.slice(0, gpusNeeded).map(g => g.globalId),
+            nvlinkLocal: false
+          };
+        }
+        return null;
+      }
+
+      // Case 2: Multi-node gang placement (16 GPUs = 2 full 8-GPU nodes)
+      if (gpusNeeded === 16) {
+        const fullNodes = nodeOrder.filter(nIdx => nodeFreeMap[nIdx].length === 8);
+        if (fullNodes.length >= 2) {
+          const selectedNodes = fullNodes.slice(0, 2);
+          return {
+            gpuIds: selectedNodes.flatMap(nIdx => nodeFreeMap[nIdx].map(g => g.globalId)),
+            nvlinkLocal: true
+          };
+        }
+        const allFree = nodeOrder.flatMap(nIdx => nodeFreeMap[nIdx]);
+        if (allFree.length >= 16) {
+          return {
+            gpuIds: allFree.slice(0, 16).map(g => g.globalId),
+            nvlinkLocal: false
+          };
+        }
+        return null;
+      }
+
+      return null;
+    }
+
+    // Release GPUs assigned to a job
+    function releaseJobGpus(job) {
+      job.allocatedGpuIds.forEach(gId => {
+        const gpu = gpus.find(g => g.globalId === gId);
+        if (gpu && gpu.jobId === job.id) {
+          gpu.jobId = null;
+        }
+      });
+      job.allocatedGpuIds = [];
+    }
+
+    // Preempt a running job, save checkpoint snapshot, and free its GPUs
+    function preemptJob(job, reason) {
+      if (job.status !== 'RUNNING') return;
+      releaseJobGpus(job);
+      job.status = 'PREEMPTED';
+      job.checkpoints += 1;
+      job.lastCkptPct = Math.round((job.elapsed / job.duration) * 100);
+      totalPreemptions += 1;
+      totalCheckpointsSaved += 1;
+
+      logDecision(
+        `Preempted ${job.id} (${job.name}) [${job.gpusReq} GPUs] → Saved Checkpoint #${job.checkpoints} @ ${job.lastCkptPct}% (${reason})`,
+        'PREEMPT'
+      );
+    }
+
+    // Core Gang Scheduling & Preemption Reconciliation Loop
+    function runSchedulerPass() {
+      // Sort pending/preempted jobs by Priority (P0 -> P1 -> P2), then Preempted before Queued, then FIFO
+      const runnableCandidates = jobs
+        .filter(j => j.status === 'QUEUED' || j.status === 'PREEMPTED')
+        .sort((a, b) => {
+          if (a.priority !== b.priority) return a.priority - b.priority;
+          if (a.status !== b.status) return a.status === 'PREEMPTED' ? -1 : 1;
+          return a.submittedAt - b.submittedAt;
+        });
+
+      for (const candidate of runnableCandidates) {
+        const preferH100 = candidate.priority <= 1;
+        let placement = findGpuPlacement(candidate.gpusReq, preferH100);
+
+        // If insufficient free GPUs exist, evaluate preemption of strictly lower-priority running jobs
+        if (!placement) {
+          // Victim selection: strictly lower priority (higher numeric value), P2 first, then over-quota tenants, then smallest progress loss
+          const victims = jobs
+            .filter(j => j.status === 'RUNNING' && j.priority > candidate.priority)
+            .sort((a, b) => {
+              if (b.priority !== a.priority) return b.priority - a.priority; // P2 before P1
+              const aOver = getTenantAllocatedGpus(a.tenant) > TENANTS[a.tenant].quota ? 1 : 0;
+              const bOver = getTenantAllocatedGpus(b.tenant) > TENANTS[b.tenant].quota ? 1 : 0;
+              if (bOver !== aOver) return bOver - aOver; // Reclaim burst-borrowed GPUs first
+              return a.elapsed - b.elapsed;
+            });
+
+          const freeCount = gpus.filter(g => g.jobId === null).length;
+          const reclaimableCount = victims.reduce((sum, v) => sum + v.gpusReq, 0);
+
+          if (freeCount + reclaimableCount >= candidate.gpusReq) {
+            for (const victim of victims) {
+              preemptJob(victim, `Yielding to ${PRIORITY_META[candidate.priority].short} ${candidate.id}`);
+              placement = findGpuPlacement(candidate.gpusReq, preferH100);
+              if (placement) break;
+            }
+          }
+        }
+
+        // Allocate GPUs if valid gang placement found
+        if (placement) {
+          const wasResumed = candidate.status === 'PREEMPTED';
+          placement.gpuIds.forEach(gId => {
+            gpus[gId].jobId = candidate.id;
+          });
+          candidate.allocatedGpuIds = placement.gpuIds;
+          candidate.nvlinkLocal = placement.nvlinkLocal;
+          candidate.status = 'RUNNING';
+
+          const nodeSet = [...new Set(placement.gpuIds.map(id => NODES[gpus[id].nodeIdx].id))].join('+');
+          const localityTag = placement.nvlinkLocal ? '100% NVLink Intra-Node' : 'Cross-Node Fabric';
+          const tenantUsed = getTenantAllocatedGpus(candidate.tenant);
+          const tenantQuota = TENANTS[candidate.tenant].quota;
+
+          if (wasResumed) {
+            logDecision(
+              `Resumed ${candidate.id} (${candidate.name}) from Ckpt #${candidate.checkpoints} (${candidate.lastCkptPct}%) on ${nodeSet} [${localityTag}]`,
+              'CKPT'
+            );
+          } else {
+            logDecision(
+              `Scheduled ${candidate.id} (${candidate.name}) [${candidate.gpusReq} GPUs] on ${nodeSet} · ${localityTag}`,
+              'PLACE'
+            );
+          }
+
+          if (tenantUsed > tenantQuota) {
+            logDecision(
+              `Quota Burst: ${candidate.tenant} using ${tenantUsed}/${tenantQuota} GPUs via idle cluster capacity borrowing`,
+              'QUOTA'
+            );
+          }
+        }
+      }
+    }
+
+    // Advance cluster clock by 1 tick
+    function stepSimulation() {
+      tick += 1;
+
+      let anyCompleted = false;
+      jobs.forEach(job => {
+        if (job.status === 'RUNNING') {
+          job.elapsed += 1;
+          if (job.elapsed >= job.duration) {
+            job.elapsed = job.duration;
+            job.status = 'COMPLETED';
+            releaseJobGpus(job);
+            anyCompleted = true;
+            logDecision(
+              `Completed ${job.id} (${job.name}) for ${job.tenant} · Released ${job.gpusReq} GPUs`,
+              'INFO'
+            );
+          }
+        }
+      });
+
+      // Re-run scheduler to backfill freed GPUs or resume preempted workloads
+      runSchedulerPass();
+      renderAll();
+    }
+
+    // Toggle simulation play/pause
+    function toggleSimulation() {
+      simRunning = !simRunning;
+      const btnText = document.getElementById('simBtnText');
+      const dot = document.getElementById('simDot');
+
+      if (simRunning) {
+        btnText.textContent = 'Pause Tick (1s)';
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-300 animate-pulse';
+        startTimer();
+      } else {
+        btnText.textContent = 'Resume Tick';
+        dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+        clearInterval(tickInterval);
+      }
+    }
+
+    function startTimer() {
+      clearInterval(tickInterval);
+      tickInterval = setInterval(() => {
+        if (simRunning) stepSimulation();
+      }, 1000);
+    }
+
+    // Trigger a high-priority P0 Inference Spike that forces preemption of lower-priority training
+    function triggerInferenceBurst() {
+      const burstName = `Realtime-LLM-Inference-Spike-${burstCounter++}`;
+      const burstJob = createJobObject(burstName, 'Search-Serving', 0, 8, 14, 0);
+      jobs.unshift(burstJob);
+      logDecision(`⚡ INFERENCE BURST ARRIVED: ${burstJob.id} (${burstName}) requesting 8x P0 GPUs!`, 'BURST');
+      runSchedulerPass();
+      renderAll();
+      showToast(`⚡ P0 Inference Burst (${burstJob.id}) dispatched — lower-priority training checkpointed & preempted.`, 'alert');
+    }
+
+    // Handle manual workload submission
+    function handleJobSubmit(event) {
+      event.preventDefault();
+      const nameInput = document.getElementById('jobName');
+      const tenant = document.getElementById('jobTenant').value;
+      const priority = Number(document.getElementById('jobPriority').value);
+      const gpusReq = Number(document.getElementById('jobGpus').value);
+      const duration = Math.max(5, Math.min(120, Number(document.getElementById('jobDuration').value) || 20));
+
+      const name = nameInput.value.trim() || `Workload-${jobSequence}`;
+      const newJob = createJobObject(name, tenant, priority, gpusReq, duration, 0);
+      jobs.unshift(newJob);
+
+      logDecision(`Submitted ${newJob.id} (${name}) by ${tenant} [${PRIORITY_META[priority].short}, ${gpusReq} GPUs, ${duration}t]`, 'INFO');
+      runSchedulerPass();
+      renderAll();
+
+      nameInput.value = '';
+      showToast(`Dispatched ${newJob.id} (${name}) to AetherGPU gang scheduler.`, 'success');
+    }
+
+    // Manual Preempt action from table
+    function manualPreempt(jobId) {
+      const job = jobs.find(j => j.id === jobId);
+      if (!job || job.status !== 'RUNNING') return;
+      preemptJob(job, 'Manual operator checkpoint');
+      renderAll();
+      showToast(`Checkpointed & preempted ${job.id} (${job.name}) at ${job.lastCkptPct}%.`, 'warn');
+    }
+
+    // Manual Resume/Prioritize or Cancel action
+    function cancelJob(jobId) {
+      const idx = jobs.findIndex(j => j.id === jobId);
+      if (idx === -1) return;
+      const job = jobs[idx];
+      if (job.status === 'RUNNING') {
+        releaseJobGpus(job);
+      }
+      logDecision(`Terminated ${job.id} (${job.name}) · Freed ${job.gpusReq} GPUs`, 'INFO');
+      jobs.splice(idx, 1);
+      runSchedulerPass();
+      renderAll();
+      showToast(`Terminated ${job.id} and reclaimed resources.`, 'info');
+    }
+
+    function boostAndResume(jobId) {
+      const job = jobs.find(j => j.id === jobId);
+      if (!job) return;
+      if (job.priority > 0) job.priority -= 1;
+      logDecision(`Boosted ${job.id} priority to ${PRIORITY_META[job.priority].short} for immediate resume`, 'QUOTA');
+      runSchedulerPass();
+      renderAll();
+    }
+
+    function clearLogs() {
+      logs = [];
+      renderLogs();
+    }
+
+    function resetCluster() {
+      initCluster();
+      showToast('Cluster state reset to baseline 32-GPU multi-tenant topology.', 'info');
+    }
+
+    // Render all UI components
+    function renderAll() {
+      renderKPIs();
+      renderNodesTopology();
+      renderTenantQuotas();
+      renderJobsTable();
+      renderLogs();
+      document.getElementById('tickCounter').textContent = `Clock: ${tick}s`;
+    }
+
+    function renderKPIs() {
+      const allocatedGpus = gpus.filter(g => g.jobId !== null).length;
+      const utilPct = Math.round((allocatedGpus / gpus.length) * 100);
+
+      const runningJobs = jobs.filter(j => j.status === 'RUNNING');
+      const queuedCount = jobs.filter(j => j.status === 'QUEUED').length;
+      const preemptedCount = jobs.filter(j => j.status === 'PREEMPTED').length;
+
+      // NVLink Locality calculation across running jobs
+      let localityPct = 100;
+      if (runningJobs.length > 0) {
+        const localCount = runningJobs.filter(j => j.nvlinkLocal).length;
+        localityPct = Math.round((localCount / runningJobs.length) * 100);
+      }
+
+      // Power (kW) & Hourly Burn ($) calculation
+      let totalWatts = 0;
+      let totalHourlyCost = 0;
+      gpus.forEach(g => {
+        const node = NODES[g.nodeIdx];
+        if (g.jobId !== null) {
+          totalWatts += node.wattsPerGpu;
+          totalHourlyCost += node.ratePerGpu;
+        } else {
+          totalWatts += Math.round(node.wattsPerGpu * 0.14); // Idle baseboard draw
+        }
+      });
+
+      document.getElementById('kpiUtil').textContent = `${utilPct}%`;
+      document.getElementById('kpiGpuCount').textContent = `${allocatedGpus} / 32 GPUs Allocated`;
+
+      document.getElementById('kpiRunning').textContent = runningJobs.length;
+      document.getElementById('kpiQueued').textContent = `${queuedCount} Queued · ${preemptedCount} Preempted`;
+
+      document.getElementById('kpiPreempts').textContent = totalPreemptions;
+      document.getElementById('kpiCkptSaved').textContent = `${totalCheckpointsSaved} State Snapshots Saved`;
+
+      document.getElementById('kpiLocality').textContent = `${localityPct}%`;
+      document.getElementById('kpiLocalitySub').textContent = localityPct === 100 ? '100% intra-node NVLink' : 'Fragmented cross-node span';
+
+      document.getElementById('kpiPower').textContent = `${(totalWatts / 1000).toFixed(1)} kW`;
+      document.getElementById('kpiCost').textContent = `$${totalHourlyCost.toFixed(2)} / hr`;
+    }
+
+    function renderNodesTopology() {
+      const container = document.getElementById('nodesGrid');
+      const jobMap = Object.fromEntries(jobs.map(j => [j.id, j]));
+
+      container.innerHTML = NODES.map((node, nIdx) => {
+        const nodeGpus = gpus.filter(g => g.nodeIdx === nIdx);
+        const usedOnNode = nodeGpus.filter(g => g.jobId !== null).length;
+
+        const gpuSlotsHtml = nodeGpus.map(gpu => {
+          const job = gpu.jobId ? jobMap[gpu.jobId] : null;
+          if (!job) {
+            return `
+              <div title="GPU-${gpu.globalId} (${node.id}) · IDLE"
+                class="gpu-cell rounded-lg bg-slate-950/90 border border-slate-800 p-2 flex flex-col justify-between h-16">
+                <div class="flex items-center justify-between text-[10px] mono text-slate-500">
+                  <span>G${gpu.localIdx}</span>
+                  <span>IDLE</span>
+                </div>
+                <div class="text-[10px] mono text-slate-600 truncate">Available</div>
+              </div>
+            `;
+          }
+
+          const pMeta = PRIORITY_META[job.priority];
+          return `
+            <div title="${job.id}: ${job.name} (${job.tenant}) · ${pMeta.label}"
+              class="gpu-cell rounded-lg border p-2 flex flex-col justify-between h-16 cursor-default ${pMeta.cell}">
+              <div class="flex items-center justify-between text-[10px] mono font-semibold">
+                <span>G${gpu.localIdx}</span>
+                <span>${pMeta.short}</span>
+              </div>
+              <div>
+                <div class="text-[10px] mono font-bold truncate leading-tight">${job.id}</div>
+                <div class="text-[9px] opacity-90 truncate leading-tight">${job.tenant}</div>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <div class="bg-slate-950/60 border border-slate-800/90 rounded-xl p-3">
+            <div class="flex items-center justify-between mb-2">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="font-bold mono text-xs text-slate-100">${node.id}</span>
+                  <span class="text-[10px] mono px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700">
+                    NVLink ${node.nvlink}
+                  </span>
+                </div>
+                <div class="text-[11px] text-slate-400 mt-0.5">${node.arch}</div>
+              </div>
+              <div class="text-right mono">
+                <div class="text-xs font-semibold ${usedOnNode === 8 ? 'text-amber-400' : 'text-slate-300'}">${usedOnNode}/8</div>
+                <div class="text-[10px] text-slate-500">GPUs</div>
+              </div>
+            </div>
+            <div class="grid grid-cols-4 gap-1.5 mt-2">
+              ${gpuSlotsHtml}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderTenantQuotas() {
+      const container = document.getElementById('tenantQuotas');
+      container.innerHTML = Object.entries(TENANTS).map(([tenantName, meta]) => {
+        const allocated = getTenantAllocatedGpus(tenantName);
+        const pct = Math.min(100, Math.round((allocated / meta.quota) * 100));
+        const isBursting = allocated > meta.quota;
+
+        const queuedGpus = jobs
+          .filter(j => j.tenant === tenantName && (j.status === 'QUEUED' || j.status === 'PREEMPTED'))
+          .reduce((sum, j) => sum + j.gpusReq, 0);
+
+        return `
+          <div class="bg-slate-950/70 border border-slate-800/80 rounded-lg p-3">
+            <div class="flex items-center justify-between text-xs mb-1.5">
+              <div class="flex items-center gap-2">
+                <span class="font-semibold text-slate-200">${tenantName}</span>
+                ${isBursting ? `<span class="text-[10px] mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40">BURST +${allocated - meta.quota}</span>` : ''}
+              </div>
+              <span class="mono text-slate-300 font-semibold">${allocated} / ${meta.quota} GPUs</span>
+            </div>
+            <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+              <div class="h-full ${isBursting ? 'bg-amber-400' : meta.barClass} transition-all duration-300" style="width: ${pct}%"></div>
+            </div>
+            <div class="flex items-center justify-between text-[10px] mono text-slate-500 mt-1.5">
+              <span>Guaranteed Share: ${Math.round((meta.quota / 32) * 100)}%</span>
+              <span>${queuedGpus > 0 ? `${queuedGpus} GPUs waiting` : 'No backlog'}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderJobsTable() {
+      const tbody = document.getElementById('jobsTableBody');
+      if (jobs.length === 0) {
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="7" class="py-8 text-center text-slate-500 mono text-xs">
+              No workloads in cluster queue. Dispatch a job or trigger an inference burst.
+            </td>
+          </tr>
+        `;
+        return;
+      }
+
+      // Order: RUNNING first, then PREEMPTED, then QUEUED, then COMPLETED
+      const statusRank = { RUNNING: 0, PREEMPTED: 1, QUEUED: 2, COMPLETED: 3 };
+      const sortedJobs = [...jobs].sort((a, b) => {
+        if (statusRank[a.status] !== statusRank[b.status]) return statusRank[a.status] - statusRank[b.status];
+        return a.priority - b.priority;
+      });
+
+      tbody.innerHTML = sortedJobs.map(job => {
+        const pMeta = PRIORITY_META[job.priority];
+        const progressPct = Math.min(100, Math.round((job.elapsed / job.duration) * 100));
+
+        const nodeLabels = job.allocatedGpuIds.length > 0
+          ? [...new Set(job.allocatedGpuIds.map(id => NODES[gpus[id].nodeIdx].id.replace('NODE-', 'N')))].join(',')
+          : '—';
+
+        const statusBadges = {
+          RUNNING: `<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 mono text-[10px]">RUNNING</span>`,
+          PREEMPTED: `<span class="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/40 mono text-[10px]">PREEMPTED (CKPT)</span>`,
+          QUEUED: `<span class="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-slate-700 mono text-[10px]">QUEUED</span>`,
+          COMPLETED: `<span class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 mono text-[10px]">COMPLETED</span>`
+        };
+
+        let actionButtons = '';
+        if (job.status === 'RUNNING') {
+          actionButtons = `
+            <button onclick="manualPreempt('${job.id}')" title="Checkpoint & Preempt"
+              class="px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 mono text-[10px] transition">
+              Ckpt
+            </button>
+            <button onclick="cancelJob('${job.id}')" title="Terminate Workload"
+              class="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 mono text-[10px] transition ml-1">
+              Kill
+            </button>
+          `;
+        } else if (job.status === 'PREEMPTED' || job.status === 'QUEUED') {
+          actionButtons = `
+            <button onclick="boostAndResume('${job.id}')" title="Boost Priority"
+              class="px-2 py-1 rounded bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 mono text-[10px] transition">
+              Boost
+            </button>
+            <button onclick="cancelJob('${job.id}')" title="Remove from Queue"
+              class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 mono text-[10px] transition ml-1">
+              Drop
+            </button>
+          `;
+        } else {
+          actionButtons = `
+            <button onclick="cancelJob('${job.id}')"
+              class="px-2 py-1 rounded bg-slate-800/70 hover:bg-slate-800 text-slate-400 mono text-[10px] transition">
+              Clear
+            </button>
+          `;
+        }
+
+        return `
+          <tr class="hover:bg-slate-800/30 transition">
+            <td class="py-2.5 px-2">
+              <div class="font-bold mono text-slate-200">${job.id}</div>
+              <div class="text-slate-400 truncate max-w-[165px]" title="${job.name}">${job.name}</div>
+            </td>
+            <td class="py-2.5 px-2">
+              <span class="px-2 py-0.5 rounded border text-[10px] mono ${TENANTS[job.tenant].badgeClass}">
+                ${job.tenant}
+              </span>
+            </td>
+            <td class="py-2.5 px-2">
+              <span class="px-2 py-0.5 rounded border text-[10px] mono ${pMeta.badge}">
+                ${pMeta.label}
+              </span>
+            </td>
+            <td class="py-2.5 px-2 mono">
+              <div class="text-slate-200 font-semibold">${job.gpusReq} GPUs</div>
+              <div class="text-[10px] text-slate-500">${nodeLabels} ${job.status === 'RUNNING' ? (job.nvlinkLocal ? '· NVLink' : '· Fabric') : ''}</div>
+            </td>
+            <td class="py-2.5 px-2 w-36">
+              <div class="flex items-center justify-between text-[10px] mono mb-1">
+                <span class="text-slate-300">${progressPct}% (${job.elapsed}/${job.duration}t)</span>
+                ${job.checkpoints > 0 ? `<span class="text-cyan-400">Ckpt#${job.checkpoints}</span>` : ''}
+              </div>
+              <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                <div class="h-full ${job.status === 'COMPLETED' ? 'bg-cyan-400' : job.status === 'PREEMPTED' ? 'bg-amber-400' : 'bg-indigo-500'} transition-all duration-300"
+                  style="width: ${progressPct}%"></div>
+              </div>
+            </td>
+            <td class="py-2.5 px-2">
+              ${statusBadges[job.status]}
+            </td>
+            <td class="py-2.5 px-2 text-right whitespace-nowrap">
+              ${actionButtons}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderLogs() {
+      const container = document.getElementById('eventLog');
+      if (logs.length === 0) {
+        container.innerHTML = `<div class="text-slate-600 italic">Awaiting scheduler telemetry events...</div>`;
+        return;
+      }
+
+      container.innerHTML = logs.map(entry => `
+        <div class="leading-relaxed border-b border-slate-900 pb-1">
+          <span class="text-slate-500">[${entry.time}]</span>
+          <span class="font-semibold ${entry.colorClass}">[${entry.level}]</span>
+          <span class="text-slate-300">${entry.message}</span>
+        </div>
+      `).join('');
+    }
+
+    // Boot application on window load
+    window.onload = function () {
+      initCluster();
+      startTimer();
+    };
+  </script>
+</body>
+</html>
