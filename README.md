@@ -41,9 +41,9 @@ AetherGPU Scheduler is a browser-based cluster orchestration and telemetry conso
 ---
 
 6. Deployment & Submission Links
-- Live Vercel URL: `https://<your-project-name>.vercel.app`
-- GitHub Repository: `https://github.com/<your-username>/<your-repo-name>`
-- Preview Screenshot: `screenshot.png` (included in repository root)
+- Live Vercel URL: https://aethergpu-multi-tenant-scheduler.vercel.app
+ 
+
 
 ---
 
