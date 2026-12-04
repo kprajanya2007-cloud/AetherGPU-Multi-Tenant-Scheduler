@@ -1,7 +1,5 @@
  AetherGPU Scheduler — Multi-Tenant AI Training & Preemptive Job Scheduler
 
-Bid2Build Contest Submission — Slot #20 · Round 3  
-Participant:Prajanya (`4MT24CS075` · CSE, Semester 5 · MITE)
 
 ---
 
